@@ -1499,6 +1499,8 @@ impl Session {
             ),
             hooks: Hooks::new(HooksConfig {
                 legacy_notify_argv: config.notify.clone(),
+                pre_compaction_notify_argv: config.pre_compaction_notify.clone(),
+                post_compaction_notify_argv: config.post_compaction_notify.clone(),
             }),
             rollout: Mutex::new(rollout_recorder),
             user_shell: Arc::new(default_shell),
@@ -8351,6 +8353,8 @@ mod tests {
             ),
             hooks: Hooks::new(HooksConfig {
                 legacy_notify_argv: config.notify.clone(),
+                pre_compaction_notify_argv: config.pre_compaction_notify.clone(),
+                post_compaction_notify_argv: config.post_compaction_notify.clone(),
             }),
             rollout: Mutex::new(None),
             user_shell: Arc::new(default_user_shell()),
@@ -8520,6 +8524,8 @@ mod tests {
             ),
             hooks: Hooks::new(HooksConfig {
                 legacy_notify_argv: config.notify.clone(),
+                pre_compaction_notify_argv: config.pre_compaction_notify.clone(),
+                post_compaction_notify_argv: config.post_compaction_notify.clone(),
             }),
             rollout: Mutex::new(None),
             user_shell: Arc::new(default_user_shell()),

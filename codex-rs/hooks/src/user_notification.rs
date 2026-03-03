@@ -47,6 +47,29 @@ pub fn legacy_notify_json(payload: &HookPayload) -> Result<String, serde_json::E
     }
 }
 
+pub fn notify_payload_json(payload: &HookPayload) -> Result<String, serde_json::Error> {
+    serde_json::to_string(payload)
+}
+
+fn spawn_notify_command(argv: &[String], notify_payload: String) -> HookResult {
+    let mut command = match command_from_argv(argv) {
+        Some(command) => command,
+        None => return HookResult::Success,
+    };
+    command.arg(notify_payload);
+
+    // Match legacy behavior: argv + JSON arg, fire-and-forget.
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+
+    match command.spawn() {
+        Ok(_) => HookResult::Success,
+        Err(err) => HookResult::FailedContinue(err.into()),
+    }
+}
+
 pub fn notify_hook(argv: Vec<String>) -> Hook {
     let argv = Arc::new(argv);
     Hook {
@@ -54,22 +77,24 @@ pub fn notify_hook(argv: Vec<String>) -> Hook {
         func: Arc::new(move |payload: &HookPayload| {
             let argv = Arc::clone(&argv);
             Box::pin(async move {
-                let mut command = match command_from_argv(&argv) {
-                    Some(command) => command,
-                    None => return HookResult::Success,
-                };
-                if let Ok(notify_payload) = legacy_notify_json(payload) {
-                    command.arg(notify_payload);
+                match legacy_notify_json(payload) {
+                    Ok(notify_payload) => spawn_notify_command(&argv, notify_payload),
+                    Err(err) => HookResult::FailedContinue(err.into()),
                 }
+            })
+        }),
+    }
+}
 
-                // Backwards-compat: match legacy notify behavior (argv + JSON arg, fire-and-forget).
-                command
-                    .stdin(Stdio::null())
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null());
-
-                match command.spawn() {
-                    Ok(_) => HookResult::Success,
+pub fn notify_payload_hook(name: String, argv: Vec<String>) -> Hook {
+    let argv = Arc::new(argv);
+    Hook {
+        name,
+        func: Arc::new(move |payload: &HookPayload| {
+            let argv = Arc::clone(&argv);
+            Box::pin(async move {
+                match notify_payload_json(payload) {
+                    Ok(notify_payload) => spawn_notify_command(&argv, notify_payload),
                     Err(err) => HookResult::FailedContinue(err.into()),
                 }
             })
@@ -143,6 +168,33 @@ mod tests {
         let actual: Value = serde_json::from_str(&serialized)?;
         assert_eq!(actual, expected_notification_json());
 
+        Ok(())
+    }
+
+    #[test]
+    fn notify_payload_json_supports_compaction_events() -> Result<()> {
+        let payload = HookPayload {
+            session_id: ThreadId::new(),
+            cwd: std::path::Path::new("/Users/example/project").to_path_buf(),
+            client: Some("codex-app".to_string()),
+            triggered_at: chrono::Utc::now(),
+            hook_event: HookEvent::BeforeCompaction {
+                event: crate::HookEventBeforeCompaction {
+                    thread_id: ThreadId::new(),
+                    turn_id: "turn-compact".to_string(),
+                    trigger: crate::HookCompactionTrigger::AutoPreTurn,
+                    strategy: crate::HookCompactionStrategy::Remote,
+                },
+            },
+        };
+
+        let serialized = notify_payload_json(&payload)?;
+        let actual: Value = serde_json::from_str(&serialized)?;
+
+        assert_eq!(
+            actual["hook_event"]["event_type"],
+            Value::String("before_compaction".to_string())
+        );
         Ok(())
     }
 }

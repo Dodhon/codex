@@ -269,6 +269,16 @@ pub struct Config {
     /// If unset the feature is disabled.
     pub notify: Option<Vec<String>>,
 
+    /// Optional external command to spawn before compaction starts. The command receives one
+    /// appended JSON argument containing a serialized hook payload with `event_type` set to
+    /// `before_compaction`.
+    pub pre_compaction_notify: Option<Vec<String>>,
+
+    /// Optional external command to spawn after compaction ends. The command receives one
+    /// appended JSON argument containing a serialized hook payload with `event_type` set to
+    /// `after_compaction`.
+    pub post_compaction_notify: Option<Vec<String>>,
+
     /// TUI notifications preference. When set, the TUI will send terminal notifications on
     /// approvals and turn completions when not focused.
     pub tui_notifications: Notifications,
@@ -1051,6 +1061,14 @@ pub struct ConfigToml {
     /// Optional external command to spawn for end-user notifications.
     #[serde(default)]
     pub notify: Option<Vec<String>>,
+
+    /// Optional external command to spawn before compaction starts.
+    #[serde(default)]
+    pub pre_compaction_notify: Option<Vec<String>>,
+
+    /// Optional external command to spawn after compaction ends.
+    #[serde(default)]
+    pub post_compaction_notify: Option<Vec<String>>,
 
     /// System instructions.
     pub instructions: Option<String>,
@@ -2133,6 +2151,8 @@ impl Config {
             enforce_residency: enforce_residency.value,
             did_user_set_custom_approval_policy_or_sandbox_mode,
             notify: cfg.notify,
+            pre_compaction_notify: cfg.pre_compaction_notify,
+            post_compaction_notify: cfg.post_compaction_notify,
             user_instructions,
             base_instructions,
             personality,
@@ -4914,6 +4934,8 @@ model_verbosity = "high"
                 did_user_set_custom_approval_policy_or_sandbox_mode: true,
                 user_instructions: None,
                 notify: None,
+                pre_compaction_notify: None,
+                post_compaction_notify: None,
                 cwd: fixture.cwd(),
                 cli_auth_credentials_store_mode: Default::default(),
                 mcp_servers: Constrained::allow_any(HashMap::new()),
@@ -5044,6 +5066,8 @@ model_verbosity = "high"
             did_user_set_custom_approval_policy_or_sandbox_mode: true,
             user_instructions: None,
             notify: None,
+            pre_compaction_notify: None,
+            post_compaction_notify: None,
             cwd: fixture.cwd(),
             cli_auth_credentials_store_mode: Default::default(),
             mcp_servers: Constrained::allow_any(HashMap::new()),
@@ -5172,6 +5196,8 @@ model_verbosity = "high"
             did_user_set_custom_approval_policy_or_sandbox_mode: true,
             user_instructions: None,
             notify: None,
+            pre_compaction_notify: None,
+            post_compaction_notify: None,
             cwd: fixture.cwd(),
             cli_auth_credentials_store_mode: Default::default(),
             mcp_servers: Constrained::allow_any(HashMap::new()),
@@ -5286,6 +5312,8 @@ model_verbosity = "high"
             did_user_set_custom_approval_policy_or_sandbox_mode: true,
             user_instructions: None,
             notify: None,
+            pre_compaction_notify: None,
+            post_compaction_notify: None,
             cwd: fixture.cwd(),
             cli_auth_credentials_store_mode: Default::default(),
             mcp_servers: Constrained::allow_any(HashMap::new()),

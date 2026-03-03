@@ -2034,6 +2034,22 @@
       },
       "type": "array"
     },
+    "pre_compaction_notify": {
+      "default": null,
+      "description": "Optional external command to spawn before compaction starts.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "post_compaction_notify": {
+      "default": null,
+      "description": "Optional external command to spawn after compaction ends.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
     "oss_provider": {
       "description": "Preferred OSS provider for local models, e.g. \"lmstudio\" or \"ollama\".",
       "type": "string"
