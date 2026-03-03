@@ -3,7 +3,11 @@ use std::sync::Arc;
 use crate::Prompt;
 use crate::codex::Session;
 use crate::codex::TurnContext;
+use crate::compact::CompactionTrigger;
 use crate::compact::InitialContextInjection;
+use crate::compact::auto_compaction_trigger;
+use crate::compact::dispatch_after_compaction_hook;
+use crate::compact::dispatch_before_compaction_hook;
 use crate::compact::insert_initial_context_before_last_real_user_or_summary;
 use crate::context_manager::ContextManager;
 use crate::context_manager::TotalTokenUsageBreakdown;
@@ -14,6 +18,7 @@ use crate::error::Result as CodexResult;
 use crate::protocol::CompactedItem;
 use crate::protocol::EventMsg;
 use crate::protocol::TurnStartedEvent;
+use codex_hooks::HookCompactionStrategy;
 use codex_protocol::items::ContextCompactionItem;
 use codex_protocol::items::TurnItem;
 use codex_protocol::models::BaseInstructions;
@@ -21,13 +26,20 @@ use codex_protocol::models::ResponseItem;
 use futures::TryFutureExt;
 use tracing::error;
 use tracing::info;
+use tracing::warn;
 
 pub(crate) async fn run_inline_remote_auto_compact_task(
     sess: Arc<Session>,
     turn_context: Arc<TurnContext>,
     initial_context_injection: InitialContextInjection,
 ) -> CodexResult<()> {
-    run_remote_compact_task_inner(&sess, &turn_context, initial_context_injection).await?;
+    run_remote_compact_task_inner(
+        &sess,
+        &turn_context,
+        initial_context_injection,
+        auto_compaction_trigger(initial_context_injection),
+    )
+    .await?;
     Ok(())
 }
 
@@ -42,16 +54,28 @@ pub(crate) async fn run_remote_compact_task(
     });
     sess.send_event(&turn_context, start_event).await;
 
-    run_remote_compact_task_inner(&sess, &turn_context, InitialContextInjection::DoNotInject).await
+    run_remote_compact_task_inner(
+        &sess,
+        &turn_context,
+        InitialContextInjection::DoNotInject,
+        CompactionTrigger::Manual,
+    )
+    .await
 }
 
 async fn run_remote_compact_task_inner(
     sess: &Arc<Session>,
     turn_context: &Arc<TurnContext>,
     initial_context_injection: InitialContextInjection,
+    compaction_trigger: CompactionTrigger,
 ) -> CodexResult<()> {
-    if let Err(err) =
-        run_remote_compact_task_inner_impl(sess, turn_context, initial_context_injection).await
+    if let Err(err) = run_remote_compact_task_with_hooks(
+        sess,
+        turn_context,
+        initial_context_injection,
+        compaction_trigger,
+    )
+    .await
     {
         let event = EventMsg::Error(
             err.to_error_event(Some("Error running remote compact task".to_string())),
@@ -60,6 +84,46 @@ async fn run_remote_compact_task_inner(
         return Err(err);
     }
     Ok(())
+}
+
+async fn run_remote_compact_task_with_hooks(
+    sess: &Arc<Session>,
+    turn_context: &Arc<TurnContext>,
+    initial_context_injection: InitialContextInjection,
+    compaction_trigger: CompactionTrigger,
+) -> CodexResult<()> {
+    dispatch_before_compaction_hook(
+        sess.as_ref(),
+        turn_context.as_ref(),
+        compaction_trigger,
+        HookCompactionStrategy::Remote,
+    )
+    .await?;
+
+    let compaction_result =
+        run_remote_compact_task_inner_impl(sess, turn_context, initial_context_injection).await;
+    let post_hook_result = dispatch_after_compaction_hook(
+        sess.as_ref(),
+        turn_context.as_ref(),
+        compaction_trigger,
+        HookCompactionStrategy::Remote,
+        compaction_result.as_ref().err().map(ToString::to_string),
+    )
+    .await;
+
+    match (compaction_result, post_hook_result) {
+        (Ok(()), Ok(())) => Ok(()),
+        (Ok(()), Err(hook_err)) => Err(hook_err),
+        (Err(compaction_err), Ok(())) => Err(compaction_err),
+        (Err(compaction_err), Err(hook_err)) => {
+            warn!(
+                turn_id = %turn_context.sub_id,
+                error = %hook_err,
+                "after_compaction hook aborted while compaction already failed; preserving compaction error"
+            );
+            Err(compaction_err)
+        }
+    }
 }
 
 async fn run_remote_compact_task_inner_impl(

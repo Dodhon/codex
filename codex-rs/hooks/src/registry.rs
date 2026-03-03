@@ -8,11 +8,15 @@ use crate::types::HookResponse;
 #[derive(Default, Clone)]
 pub struct HooksConfig {
     pub legacy_notify_argv: Option<Vec<String>>,
+    pub pre_compaction_notify_argv: Option<Vec<String>>,
+    pub post_compaction_notify_argv: Option<Vec<String>>,
 }
 
 #[derive(Clone)]
 pub struct Hooks {
     after_agent: Vec<Hook>,
+    before_compaction: Vec<Hook>,
+    after_compaction: Vec<Hook>,
     after_tool_use: Vec<Hook>,
 }
 
@@ -32,8 +36,22 @@ impl Hooks {
             .map(crate::notify_hook)
             .into_iter()
             .collect();
+        let before_compaction = config
+            .pre_compaction_notify_argv
+            .filter(|argv| !argv.is_empty() && !argv[0].is_empty())
+            .map(|argv| crate::notify_payload_hook("pre_compaction_notify".to_string(), argv))
+            .into_iter()
+            .collect();
+        let after_compaction = config
+            .post_compaction_notify_argv
+            .filter(|argv| !argv.is_empty() && !argv[0].is_empty())
+            .map(|argv| crate::notify_payload_hook("post_compaction_notify".to_string(), argv))
+            .into_iter()
+            .collect();
         Self {
             after_agent,
+            before_compaction,
+            after_compaction,
             after_tool_use: Vec::new(),
         }
     }
@@ -41,6 +59,8 @@ impl Hooks {
     fn hooks_for_event(&self, hook_event: &HookEvent) -> &[Hook] {
         match hook_event {
             HookEvent::AfterAgent { .. } => &self.after_agent,
+            HookEvent::BeforeCompaction { .. } => &self.before_compaction,
+            HookEvent::AfterCompaction { .. } => &self.after_compaction,
             HookEvent::AfterToolUse { .. } => &self.after_tool_use,
         }
     }
@@ -231,6 +251,8 @@ mod tests {
         assert!(
             Hooks::new(HooksConfig {
                 legacy_notify_argv: Some(vec![]),
+                pre_compaction_notify_argv: None,
+                post_compaction_notify_argv: None,
             })
             .after_agent
             .is_empty()
@@ -238,6 +260,8 @@ mod tests {
         assert!(
             Hooks::new(HooksConfig {
                 legacy_notify_argv: Some(vec!["".to_string()]),
+                pre_compaction_notify_argv: None,
+                post_compaction_notify_argv: None,
             })
             .after_agent
             .is_empty()
@@ -245,6 +269,8 @@ mod tests {
         assert_eq!(
             Hooks::new(HooksConfig {
                 legacy_notify_argv: Some(vec!["notify-send".to_string()]),
+                pre_compaction_notify_argv: None,
+                post_compaction_notify_argv: None,
             })
             .after_agent
             .len(),

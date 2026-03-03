@@ -81,6 +81,42 @@ pub struct HookEventAfterAgent {
     pub last_assistant_message: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum HookCompactionTrigger {
+    Manual,
+    AutoPreTurn,
+    AutoMidTurn,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum HookCompactionStrategy {
+    Local,
+    Remote,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub struct HookEventBeforeCompaction {
+    pub thread_id: ThreadId,
+    pub turn_id: String,
+    pub trigger: HookCompactionTrigger,
+    pub strategy: HookCompactionStrategy,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub struct HookEventAfterCompaction {
+    pub thread_id: ThreadId,
+    pub turn_id: String,
+    pub trigger: HookCompactionTrigger,
+    pub strategy: HookCompactionStrategy,
+    pub success: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum HookToolKind {
@@ -151,6 +187,14 @@ pub enum HookEvent {
         #[serde(flatten)]
         event: HookEventAfterAgent,
     },
+    BeforeCompaction {
+        #[serde(flatten)]
+        event: HookEventBeforeCompaction,
+    },
+    AfterCompaction {
+        #[serde(flatten)]
+        event: HookEventAfterCompaction,
+    },
     AfterToolUse {
         #[serde(flatten)]
         event: HookEventAfterToolUse,
@@ -168,9 +212,13 @@ mod tests {
     use pretty_assertions::assert_eq;
     use serde_json::json;
 
+    use super::HookCompactionStrategy;
+    use super::HookCompactionTrigger;
     use super::HookEvent;
     use super::HookEventAfterAgent;
+    use super::HookEventAfterCompaction;
     use super::HookEventAfterToolUse;
+    use super::HookEventBeforeCompaction;
     use super::HookPayload;
     use super::HookToolInput;
     use super::HookToolInputLocalShell;
@@ -282,6 +330,88 @@ mod tests {
                 "sandbox": "none",
                 "sandbox_policy": "danger-full-access",
                 "output_preview": "ok",
+            },
+        });
+
+        assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn before_compaction_payload_serializes_stable_wire_shape() {
+        let session_id = ThreadId::new();
+        let thread_id = ThreadId::new();
+        let payload = HookPayload {
+            session_id,
+            cwd: PathBuf::from("tmp"),
+            client: Some("codex-app".to_string()),
+            triggered_at: Utc
+                .with_ymd_and_hms(2025, 1, 1, 0, 0, 0)
+                .single()
+                .expect("valid timestamp"),
+            hook_event: HookEvent::BeforeCompaction {
+                event: HookEventBeforeCompaction {
+                    thread_id,
+                    turn_id: "turn-3".to_string(),
+                    trigger: HookCompactionTrigger::AutoPreTurn,
+                    strategy: HookCompactionStrategy::Remote,
+                },
+            },
+        };
+
+        let actual = serde_json::to_value(payload).expect("serialize hook payload");
+        let expected = json!({
+            "session_id": session_id.to_string(),
+            "cwd": "tmp",
+            "client": "codex-app",
+            "triggered_at": "2025-01-01T00:00:00Z",
+            "hook_event": {
+                "event_type": "before_compaction",
+                "thread_id": thread_id.to_string(),
+                "turn_id": "turn-3",
+                "trigger": "auto_pre_turn",
+                "strategy": "remote",
+            },
+        });
+
+        assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn after_compaction_payload_omits_null_error() {
+        let session_id = ThreadId::new();
+        let thread_id = ThreadId::new();
+        let payload = HookPayload {
+            session_id,
+            cwd: PathBuf::from("tmp"),
+            client: None,
+            triggered_at: Utc
+                .with_ymd_and_hms(2025, 1, 1, 0, 0, 0)
+                .single()
+                .expect("valid timestamp"),
+            hook_event: HookEvent::AfterCompaction {
+                event: HookEventAfterCompaction {
+                    thread_id,
+                    turn_id: "turn-4".to_string(),
+                    trigger: HookCompactionTrigger::Manual,
+                    strategy: HookCompactionStrategy::Local,
+                    success: true,
+                    error: None,
+                },
+            },
+        };
+
+        let actual = serde_json::to_value(payload).expect("serialize hook payload");
+        let expected = json!({
+            "session_id": session_id.to_string(),
+            "cwd": "tmp",
+            "triggered_at": "2025-01-01T00:00:00Z",
+            "hook_event": {
+                "event_type": "after_compaction",
+                "thread_id": thread_id.to_string(),
+                "turn_id": "turn-4",
+                "trigger": "manual",
+                "strategy": "local",
+                "success": true,
             },
         });
 

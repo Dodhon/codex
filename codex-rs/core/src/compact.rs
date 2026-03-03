@@ -19,6 +19,13 @@ use crate::truncate::TruncationPolicy;
 use crate::truncate::approx_token_count;
 use crate::truncate::truncate_text;
 use crate::util::backoff;
+use codex_hooks::HookCompactionStrategy;
+use codex_hooks::HookCompactionTrigger;
+use codex_hooks::HookEvent;
+use codex_hooks::HookEventAfterCompaction;
+use codex_hooks::HookEventBeforeCompaction;
+use codex_hooks::HookPayload;
+use codex_hooks::HookResult;
 use codex_protocol::items::ContextCompactionItem;
 use codex_protocol::items::TurnItem;
 use codex_protocol::models::ContentItem;
@@ -27,6 +34,7 @@ use codex_protocol::models::ResponseItem;
 use codex_protocol::user_input::UserInput;
 use futures::prelude::*;
 use tracing::error;
+use tracing::warn;
 
 pub const SUMMARIZATION_PROMPT: &str = include_str!("../templates/compact/prompt.md");
 pub const SUMMARY_PREFIX: &str = include_str!("../templates/compact/summary_prefix.md");
@@ -47,6 +55,22 @@ pub(crate) enum InitialContextInjection {
     DoNotInject,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum CompactionTrigger {
+    Manual,
+    AutoPreTurn,
+    AutoMidTurn,
+}
+
+pub(crate) fn auto_compaction_trigger(
+    initial_context_injection: InitialContextInjection,
+) -> CompactionTrigger {
+    match initial_context_injection {
+        InitialContextInjection::BeforeLastUserMessage => CompactionTrigger::AutoMidTurn,
+        InitialContextInjection::DoNotInject => CompactionTrigger::AutoPreTurn,
+    }
+}
+
 pub(crate) fn should_use_remote_compact_task(provider: &ModelProviderInfo) -> bool {
     provider.is_openai()
 }
@@ -63,7 +87,14 @@ pub(crate) async fn run_inline_auto_compact_task(
         text_elements: Vec::new(),
     }];
 
-    run_compact_task_inner(sess, turn_context, input, initial_context_injection).await?;
+    run_compact_task_inner(
+        sess,
+        turn_context,
+        input,
+        initial_context_injection,
+        auto_compaction_trigger(initial_context_injection),
+    )
+    .await?;
     Ok(())
 }
 
@@ -83,11 +114,67 @@ pub(crate) async fn run_compact_task(
         turn_context,
         input,
         InitialContextInjection::DoNotInject,
+        CompactionTrigger::Manual,
     )
     .await
 }
 
 async fn run_compact_task_inner(
+    sess: Arc<Session>,
+    turn_context: Arc<TurnContext>,
+    input: Vec<UserInput>,
+    initial_context_injection: InitialContextInjection,
+    compaction_trigger: CompactionTrigger,
+) -> CodexResult<()> {
+    if let Err(hook_err) = dispatch_before_compaction_hook(
+        sess.as_ref(),
+        turn_context.as_ref(),
+        compaction_trigger,
+        HookCompactionStrategy::Local,
+    )
+    .await
+    {
+        let event = EventMsg::Error(hook_err.to_error_event(None));
+        sess.send_event(&turn_context, event).await;
+        return Err(hook_err);
+    }
+
+    let compaction_result = run_compact_task_inner_impl(
+        sess.clone(),
+        turn_context.clone(),
+        input,
+        initial_context_injection,
+    )
+    .await;
+    let post_hook_result = dispatch_after_compaction_hook(
+        sess.as_ref(),
+        turn_context.as_ref(),
+        compaction_trigger,
+        HookCompactionStrategy::Local,
+        compaction_result.as_ref().err().map(ToString::to_string),
+    )
+    .await;
+
+    match (compaction_result, post_hook_result) {
+        (Ok(()), Ok(())) => Ok(()),
+        (Ok(()), Err(hook_err)) => {
+            let event = EventMsg::Error(hook_err.to_error_event(None));
+            sess.send_event(&turn_context, event).await;
+            Err(hook_err)
+        }
+        (Err(compaction_err), Ok(())) => Err(compaction_err),
+        (Err(compaction_err), Err(hook_err)) => {
+            warn!(
+                turn_id = %turn_context.sub_id,
+                error = %hook_err,
+                "after_compaction hook aborted while compaction already failed; preserving compaction error"
+            );
+            Err(compaction_err)
+        }
+    }
+}
+
+async fn run_compact_task_inner_impl(
     sess: Arc<Session>,
     turn_context: Arc<TurnContext>,
     input: Vec<UserInput>,
@@ -228,6 +315,138 @@ async fn run_compact_task_inner(
         message: "Heads up: Long threads and multiple compactions can cause the model to be less accurate. Start a new thread when possible to keep threads small and targeted.".to_string(),
     });
     sess.send_event(&turn_context, warning).await;
+    Ok(())
+}
+
+fn to_hook_compaction_trigger(trigger: CompactionTrigger) -> HookCompactionTrigger {
+    match trigger {
+        CompactionTrigger::Manual => HookCompactionTrigger::Manual,
+        CompactionTrigger::AutoPreTurn => HookCompactionTrigger::AutoPreTurn,
+        CompactionTrigger::AutoMidTurn => HookCompactionTrigger::AutoMidTurn,
+    }
+}
+
+pub(crate) async fn dispatch_before_compaction_hook(
+    sess: &Session,
+    turn_context: &TurnContext,
+    compaction_trigger: CompactionTrigger,
+    compaction_strategy: HookCompactionStrategy,
+) -> CodexResult<()> {
+    let hook_outcomes = sess
+        .hooks()
+        .dispatch(HookPayload {
+            session_id: sess.conversation_id,
+            cwd: turn_context.cwd.clone(),
+            client: turn_context.app_server_client_name.clone(),
+            triggered_at: chrono::Utc::now(),
+            hook_event: HookEvent::BeforeCompaction {
+                event: HookEventBeforeCompaction {
+                    thread_id: sess.conversation_id,
+                    turn_id: turn_context.sub_id.clone(),
+                    trigger: to_hook_compaction_trigger(compaction_trigger),
+                    strategy: compaction_strategy,
+                },
+            },
+        })
+        .await;
+
+    let mut abort_message = None;
+    for hook_outcome in hook_outcomes {
+        let hook_name = hook_outcome.hook_name;
+        match hook_outcome.result {
+            HookResult::Success => {}
+            HookResult::FailedContinue(error) => {
+                warn!(
+                    turn_id = %turn_context.sub_id,
+                    hook_name = %hook_name,
+                    error = %error,
+                    "before_compaction hook failed; continuing"
+                );
+            }
+            HookResult::FailedAbort(error) => {
+                let message = format!(
+                    "before_compaction hook '{hook_name}' failed and aborted compaction: {error}"
+                );
+                warn!(
+                    turn_id = %turn_context.sub_id,
+                    hook_name = %hook_name,
+                    error = %error,
+                    "before_compaction hook failed; aborting operation"
+                );
+                if abort_message.is_none() {
+                    abort_message = Some(message);
+                }
+            }
+        }
+    }
+
+    if let Some(message) = abort_message {
+        return Err(CodexErr::Fatal(message));
+    }
+    Ok(())
+}
+
+pub(crate) async fn dispatch_after_compaction_hook(
+    sess: &Session,
+    turn_context: &TurnContext,
+    compaction_trigger: CompactionTrigger,
+    compaction_strategy: HookCompactionStrategy,
+    compaction_error: Option<String>,
+) -> CodexResult<()> {
+    let success = compaction_error.is_none();
+    let hook_outcomes = sess
+        .hooks()
+        .dispatch(HookPayload {
+            session_id: sess.conversation_id,
+            cwd: turn_context.cwd.clone(),
+            client: turn_context.app_server_client_name.clone(),
+            triggered_at: chrono::Utc::now(),
+            hook_event: HookEvent::AfterCompaction {
+                event: HookEventAfterCompaction {
+                    thread_id: sess.conversation_id,
+                    turn_id: turn_context.sub_id.clone(),
+                    trigger: to_hook_compaction_trigger(compaction_trigger),
+                    strategy: compaction_strategy,
+                    success,
+                    error: compaction_error,
+                },
+            },
+        })
+        .await;
+
+    let mut abort_message = None;
+    for hook_outcome in hook_outcomes {
+        let hook_name = hook_outcome.hook_name;
+        match hook_outcome.result {
+            HookResult::Success => {}
+            HookResult::FailedContinue(error) => {
+                warn!(
+                    turn_id = %turn_context.sub_id,
+                    hook_name = %hook_name,
+                    error = %error,
+                    "after_compaction hook failed; continuing"
+                );
+            }
+            HookResult::FailedAbort(error) => {
+                let message = format!(
+                    "after_compaction hook '{hook_name}' failed and aborted completion: {error}"
+                );
+                warn!(
+                    turn_id = %turn_context.sub_id,
+                    hook_name = %hook_name,
+                    error = %error,
+                    "after_compaction hook failed; aborting operation"
+                );
+                if abort_message.is_none() {
+                    abort_message = Some(message);
+                }
+            }
+        }
+    }
+
+    if let Some(message) = abort_message {
+        return Err(CodexErr::Fatal(message));
+    }
     Ok(())
 }
 
