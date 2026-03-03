@@ -212,13 +212,13 @@ mod tests {
     use pretty_assertions::assert_eq;
     use serde_json::json;
 
+    use super::HookCompactionStrategy;
+    use super::HookCompactionTrigger;
     use super::HookEvent;
     use super::HookEventAfterAgent;
     use super::HookEventAfterCompaction;
     use super::HookEventAfterToolUse;
     use super::HookEventBeforeCompaction;
-    use super::HookCompactionStrategy;
-    use super::HookCompactionTrigger;
     use super::HookPayload;
     use super::HookToolInput;
     use super::HookToolInputLocalShell;

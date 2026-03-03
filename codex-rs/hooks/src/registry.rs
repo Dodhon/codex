@@ -39,17 +39,13 @@ impl Hooks {
         let before_compaction = config
             .pre_compaction_notify_argv
             .filter(|argv| !argv.is_empty() && !argv[0].is_empty())
-            .map(|argv| {
-                crate::notify_payload_hook("pre_compaction_notify".to_string(), argv)
-            })
+            .map(|argv| crate::notify_payload_hook("pre_compaction_notify".to_string(), argv))
             .into_iter()
             .collect();
         let after_compaction = config
             .post_compaction_notify_argv
             .filter(|argv| !argv.is_empty() && !argv[0].is_empty())
-            .map(|argv| {
-                crate::notify_payload_hook("post_compaction_notify".to_string(), argv)
-            })
+            .map(|argv| crate::notify_payload_hook("post_compaction_notify".to_string(), argv))
             .into_iter()
             .collect();
         Self {

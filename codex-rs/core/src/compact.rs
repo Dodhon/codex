@@ -139,8 +139,13 @@ async fn run_compact_task_inner(
         return Err(hook_err);
     }
 
-    let compaction_result =
-        run_compact_task_inner_impl(sess.clone(), turn_context.clone(), input, initial_context_injection).await;
+    let compaction_result = run_compact_task_inner_impl(
+        sess.clone(),
+        turn_context.clone(),
+        input,
+        initial_context_injection,
+    )
+    .await;
     let post_hook_result = dispatch_after_compaction_hook(
         sess.as_ref(),
         turn_context.as_ref(),
