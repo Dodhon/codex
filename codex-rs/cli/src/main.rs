@@ -112,6 +112,9 @@ enum Subcommand {
     /// Generate shell completion scripts.
     Completion(CompletionCommand),
 
+    /// Install OpenClaw from official package-manager channels.
+    Openclaw(OpenclawCommand),
+
     /// Run commands within a Codex-provided sandbox.
     Sandbox(SandboxArgs),
 
@@ -153,6 +156,49 @@ struct CompletionCommand {
     /// Shell to generate completions for
     #[clap(value_enum, default_value_t = Shell::Bash)]
     shell: Shell,
+}
+
+#[derive(Debug, Parser)]
+struct OpenclawCommand {
+    #[command(subcommand)]
+    sub: OpenclawSubcommand,
+}
+
+#[derive(Debug, clap::Subcommand)]
+enum OpenclawSubcommand {
+    /// Install OpenClaw globally.
+    Install(OpenclawInstallCommand),
+}
+
+#[derive(Debug, Parser)]
+struct OpenclawInstallCommand {
+    /// Package manager to use for installation.
+    #[arg(long, value_enum, default_value_t = OpenclawPackageManager::Npm)]
+    manager: OpenclawPackageManager,
+
+    /// Print the install command without running it.
+    #[arg(long = "dry-run", default_value_t = false)]
+    dry_run: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+enum OpenclawPackageManager {
+    Npm,
+    Pnpm,
+}
+
+impl OpenclawPackageManager {
+    fn command_args(self) -> (&'static str, &'static [&'static str]) {
+        match self {
+            OpenclawPackageManager::Npm => ("npm", &["install", "-g", "openclaw@latest"]),
+            OpenclawPackageManager::Pnpm => ("pnpm", &["add", "-g", "openclaw@latest"]),
+        }
+    }
+
+    fn command_str(self) -> String {
+        let (command, args) = self.command_args();
+        format!("{command} {}", args.join(" "))
+    }
 }
 
 #[derive(Debug, Parser)]
@@ -482,6 +528,51 @@ fn run_debug_app_server_command(cmd: DebugAppServerCommand) -> anyhow::Result<()
     }
 }
 
+async fn run_openclaw_install_command(cmd: OpenclawInstallCommand) -> anyhow::Result<()> {
+    const OPENCLAW_INSTALL_DOCS_URL: &str = "https://docs.openclaw.ai/install/index";
+    const OPENCLAW_ONBOARD_HINT: &str = "openclaw onboard --install-daemon";
+
+    let command_str = cmd.manager.command_str();
+    if cmd.dry_run {
+        println!("Dry run: would run `{command_str}`.");
+        println!("Next step: run `{OPENCLAW_ONBOARD_HINT}`.");
+        return Ok(());
+    }
+
+    let (command, args) = cmd.manager.command_args();
+    println!("Installing OpenClaw via `{command_str}`...");
+
+    let status = match tokio::process::Command::new(command)
+        .args(args)
+        .status()
+        .await
+    {
+        Ok(status) => status,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            let alternate_manager = match cmd.manager {
+                OpenclawPackageManager::Npm => "pnpm",
+                OpenclawPackageManager::Pnpm => "npm",
+            };
+            anyhow::bail!(
+                "`{command}` was not found in PATH. Install Node.js and {command}, or rerun with `--manager {alternate_manager}`. See {OPENCLAW_INSTALL_DOCS_URL}."
+            );
+        }
+        Err(err) => {
+            anyhow::bail!("failed to launch `{command}`: {err}");
+        }
+    };
+
+    if !status.success() {
+        anyhow::bail!(
+            "`{command_str}` failed with status {status}. For manual install steps, see {OPENCLAW_INSTALL_DOCS_URL}."
+        );
+    }
+
+    println!("OpenClaw installed successfully.");
+    println!("Next step: run `{OPENCLAW_ONBOARD_HINT}`.");
+    Ok(())
+}
+
 #[derive(Debug, Default, Parser, Clone)]
 struct FeatureToggles {
     /// Enable a feature (repeatable). Equivalent to `-c features.<name>=true`.
@@ -710,6 +801,11 @@ async fn cli_main(arg0_paths: Arg0DispatchPaths) -> anyhow::Result<()> {
         Some(Subcommand::Completion(completion_cli)) => {
             print_completion(completion_cli);
         }
+        Some(Subcommand::Openclaw(OpenclawCommand { sub })) => match sub {
+            OpenclawSubcommand::Install(cmd) => {
+                run_openclaw_install_command(cmd).await?;
+            }
+        },
         Some(Subcommand::Cloud(mut cloud_cli)) => {
             prepend_config_flags(
                 &mut cloud_cli.config_overrides,
@@ -1500,6 +1596,37 @@ mod tests {
             panic!("expected features disable");
         };
         assert_eq!(feature, "shell_tool");
+    }
+
+    #[test]
+    fn openclaw_install_defaults_to_npm() {
+        let cli = MultitoolCli::try_parse_from(["codex", "openclaw", "install"])
+            .expect("parse should succeed");
+        let Some(Subcommand::Openclaw(OpenclawCommand { sub })) = cli.subcommand else {
+            panic!("expected openclaw subcommand");
+        };
+        let OpenclawSubcommand::Install(OpenclawInstallCommand { manager, dry_run }) = sub;
+        assert_eq!(manager, OpenclawPackageManager::Npm);
+        assert!(!dry_run);
+    }
+
+    #[test]
+    fn openclaw_install_accepts_pnpm_and_dry_run() {
+        let cli = MultitoolCli::try_parse_from([
+            "codex",
+            "openclaw",
+            "install",
+            "--manager",
+            "pnpm",
+            "--dry-run",
+        ])
+        .expect("parse should succeed");
+        let Some(Subcommand::Openclaw(OpenclawCommand { sub })) = cli.subcommand else {
+            panic!("expected openclaw subcommand");
+        };
+        let OpenclawSubcommand::Install(OpenclawInstallCommand { manager, dry_run }) = sub;
+        assert_eq!(manager, OpenclawPackageManager::Pnpm);
+        assert!(dry_run);
     }
 
     #[test]
